@@ -1,0 +1,187 @@
+name: h265-mobile
+
+# Builds the H.265/HEVC-enabled mobile WebRTC-SDK packages used by the
+# vendored flutter_webrtc plugin:
+#   - Android: libwebrtc.aar (arm64-v8a, MediaCodec H.265 decoder)
+#   - iOS:     WebRTC.xcframework.zip (device arm64 + simulator arm64/x64,
+#              VideoToolbox H.265 encoder/decoder)
+# Runs on standard GitHub-hosted runners; no Namespace account required.
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Package(s) to build'
+        default: all
+        required: true
+        type: choice
+        options:
+          - all
+          - android
+          - ios
+      commit:
+        description: 'webrtc-sdk commit (default: WEBRTC_COMMIT in VERSION)'
+        default: ''
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  WEBRTC_REPO_URL: https://github.com/kuangruan/webrtc-sdk.git
+
+jobs:
+  android:
+    name: build android (arm64-v8a)
+    if: inputs.platform == 'all' || inputs.platform == 'android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.2
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          swap-storage: true
+      - name: Install dependencies
+        run: sudo ./scripts/apt_install_x86_64.sh
+      - name: Build Android AAR
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          args=(build android --no-history --android-archs arm64-v8a)
+          if [ -n "$COMMIT" ]; then args+=(--commit "$COMMIT"); fi
+          python3 scripts/build.py "${args[@]}"
+          part="$(ls _package/android-parts/libwebrtc-arm64-v8a.aar)"
+          cp "$part" _package/libwebrtc.aar
+          shasum -a 256 _package/libwebrtc.aar > _package/libwebrtc.aar.shasum
+      - name: Verify H.265 in Android AAR
+        run: |
+          python3 - <<'PY'
+          import io, zipfile
+          aar = zipfile.ZipFile('_package/libwebrtc.aar')
+          names = aar.namelist()
+          so_name = next(n for n in names if n.endswith('arm64-v8a/libjingle_peerconnection_so.so'))
+          so = aar.read(so_name)
+          for needle in (b'RtpPacketizerH265', b'VideoRtpDepacketizerH265', b'H265BitstreamParser'):
+              assert needle in so, f'missing {needle!r} in {so_name}'
+          classes = zipfile.ZipFile(io.BytesIO(aar.read('classes.jar')))
+          h265_classes = [n for n in classes.namelist()
+                          if 'VideoCodecMimeType' in n or 'HardwareVideoDecoderFactory' in n]
+          assert h265_classes, 'missing Android WebRTC codec classes'
+          assert b'H265' in classes.read('org/webrtc/VideoCodecMimeType.class')
+          print('H265 verified:', so_name, 'and', h265_classes)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-h265
+          path: |
+            _package/libwebrtc.aar
+            _package/libwebrtc.aar.shasum
+          compression-level: 0
+
+  sync-apple:
+    name: gclient sync (apple)
+    if: inputs.platform == 'all' || inputs.platform == 'ios'
+    runs-on: macos-26
+    timeout-minutes: 180
+    outputs:
+      slices: ${{ steps.slices.outputs.slices }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select Xcode 26.0
+        run: sudo xcode-select --switch /Applications/Xcode_26.0.app/Contents/Developer
+      - name: Sync
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          args=(sync apple --no-history)
+          if [ -n "$COMMIT" ]; then args+=(--commit "$COMMIT"); fi
+          python3 scripts/build.py "${args[@]}"
+      - name: Slices
+        id: slices
+        run: echo "slices=$(python3 scripts/build.py apple-slices)" >> "$GITHUB_OUTPUT"
+      - name: Pack checkout
+        run: |
+          tar -cf - _source | zstd -T0 -3 -q -o "$RUNNER_TEMP/source-apple.tar.zst"
+          ls -lh "$RUNNER_TEMP/source-apple.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-apple
+          path: ${{ runner.temp }}/source-apple.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  build-ios:
+    name: build ios (${{ matrix.slice }})
+    if: inputs.platform == 'all' || inputs.platform == 'ios'
+    needs: sync-apple
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.sync-apple.outputs.slices) }}
+    runs-on: macos-26
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select Xcode 26.0
+        run: sudo xcode-select --switch /Applications/Xcode_26.0.app/Contents/Developer
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-apple
+          path: ${{ runner.temp }}
+      - name: Unpack checkout
+        run: |
+          zstd -d -q -c "$RUNNER_TEMP/source-apple.tar.zst" | tar -xf -
+          rm "$RUNNER_TEMP/source-apple.tar.zst"
+      - name: Build slice
+        run: python3 scripts/build.py build apple --apple-slices ${{ matrix.slice }} --no-sync
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-slice-${{ matrix.slice }}
+          path: _package/apple-slices/*
+
+  assemble-ios:
+    name: assemble WebRTC.xcframework
+    if: inputs.platform == 'all' || inputs.platform == 'ios'
+    needs: build-ios
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select Xcode 26.0
+        run: sudo xcode-select --switch /Applications/Xcode_26.0.app/Contents/Developer
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: apple-slice-*
+          path: slices
+          merge-multiple: true
+      - name: Assemble
+        run: python3 scripts/build.py assemble-apple apple --slices-dir slices
+      - name: Verify H.265 in WebRTC.xcframework
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile('_package/WebRTC.xcframework.zip')
+          bins = [n for n in z.namelist()
+                  if n.endswith('/WebRTC') and '/WebRTC.framework/' in n]
+          assert bins, 'no WebRTC framework binary in xcframework zip'
+          for name in bins:
+              data = z.read(name)
+              assert b'RTCVideoDecoderH265' in data or b'RTCVideoEncoderH265' in data, \
+                  f'H265 ObjC codec classes missing from {name}'
+          print('H265 verified in:', ', '.join(bins))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-h265
+          path: |
+            _package/WebRTC.xcframework.zip
+            _package/WebRTC.xcframework.zip.shasum
+          compression-level: 0

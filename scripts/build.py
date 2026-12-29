@@ -95,7 +95,6 @@ APPLE_STRIPPED_GN_ARGS = [
 ANDROID_STRIPPED_GN_ARGS = [
     'enable_libaom=false',
     'rtc_include_dav1d_in_internal_decoder_factory=false',
-    'rtc_use_h265=false',
     'rtc_libvpx_build_vp9=false',
     'optimize_for_size=true',
 ]
@@ -161,6 +160,7 @@ for _cpu in ('x64', 'arm64'):
 # Shared by the android and unit test builds.
 COMMON_GN_ARGS = [
     'rtc_use_h264=false',
+    'rtc_use_h265=true',
     'is_component_build=false',
     'rtc_build_examples=false',
     'use_rtti=true',
@@ -616,6 +616,8 @@ def publish(ctx: Context, path: str, name: str) -> str:
 # Apple: xcframework for iOS / macOS / Catalyst / tvOS / visionOS
 # ---------------------------------------------------------------------------
 
+# Forked mobile SDK build: only the iOS slices needed by flutter_webrtc are
+# produced, keeping the xcframework and CI build time focused on iOS.
 APPLE_PLATFORMS = [
     ('iOS-arm64-device', ['target_os="ios"', 'target_environment="device"',
                           'target_cpu="arm64"', 'ios_deployment_target="13.0"']),
@@ -623,28 +625,10 @@ APPLE_PLATFORMS = [
                              'target_cpu="arm64"', 'ios_deployment_target="13.0"']),
     ('iOS-x64-simulator', ['target_os="ios"', 'target_environment="simulator"',
                            'target_cpu="x64"', 'ios_deployment_target="13.0"']),
-    ('macOS-arm64', ['target_os="mac"', 'target_cpu="arm64"',
-                     'mac_deployment_target="10.15"']),
-    ('macOS-x64', ['target_os="mac"', 'target_cpu="x64"',
-                   'mac_deployment_target="10.15"']),
-    ('catalyst-arm64', ['target_os="ios"', 'target_environment="catalyst"',
-                        'target_cpu="arm64"', 'ios_deployment_target="14.0"']),
-    ('catalyst-x64', ['target_os="ios"', 'target_environment="catalyst"',
-                      'target_cpu="x64"', 'ios_deployment_target="14.0"']),
-    ('tvOS-arm64-device', ['target_os="ios"', 'target_environment="appletv"',
-                           'target_cpu="arm64"', 'ios_deployment_target="17.0"']),
-    ('tvOS-arm64-simulator', ['target_os="ios"', 'target_environment="appletvsimulator"',
-                              'target_cpu="arm64"', 'ios_deployment_target="17.0"']),
-    ('xrOS-arm64-device', ['target_os="ios"', 'target_environment="xrdevice"',
-                           'target_cpu="arm64"', 'ios_deployment_target="26.0"']),
-    ('xrOS-arm64-simulator', ['target_os="ios"', 'target_environment="xrsimulator"',
-                              'target_cpu="arm64"', 'ios_deployment_target="26.0"']),
 ]
 
 # (merged dir, slice whose bundle is copied, slices whose binaries are lipo'd)
 APPLE_UNIVERSAL = [
-    ('macOS-lib', 'macOS-x64', ['macOS-arm64', 'macOS-x64']),
-    ('catalyst-lib', 'catalyst-arm64', ['catalyst-arm64', 'catalyst-x64']),
     ('iOS-device-lib', 'iOS-arm64-device', ['iOS-arm64-device']),
     ('iOS-simulator-lib', 'iOS-arm64-simulator', ['iOS-arm64-simulator', 'iOS-x64-simulator']),
 ]
@@ -652,12 +636,6 @@ APPLE_UNIVERSAL = [
 APPLE_XCFRAMEWORK_SLICES = [
     'iOS-device-lib',
     'iOS-simulator-lib',
-    'macOS-lib',
-    'catalyst-lib',
-    'tvOS-arm64-device',
-    'tvOS-arm64-simulator',
-    'xrOS-arm64-device',
-    'xrOS-arm64-simulator',
 ]
 
 
@@ -677,6 +655,7 @@ def apple_common_gn_args(debug: bool) -> List[str]:
         'rtc_include_tests=false',
         'rtc_libvpx_build_vp9=true',
         'rtc_use_h264=false',
+        'rtc_use_h265=true',
         f'strip_absolute_paths_from_debug_symbols={"false" if debug else "true"}',
         'treat_warnings_as_errors=true',
         'use_rtti=true',
