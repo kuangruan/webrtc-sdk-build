@@ -29,5 +29,8 @@ git commit -am "Pin VERSION to <new-fork-sha>" && git push
 ```
 
 Then run the **h265-mobile** GitHub Actions workflow with `platform=android`,
-`ios`, or `all`; packages are uploaded as `android-h265` and `ios-h265`
-artifacts (renamed `libwebrtc.aar` and `WebRTC.xcframework.zip`).
+`ios`, or `all`. The iOS build defaults to `ios_slices=arm64-device`, producing
+a real-device-only `WebRTC.xcframework.zip` (no simulator slices) for the
+Flutter app; choose `ios_slices=all` only when simulator slices are needed.
+Packages are uploaded as `android-h265` and `ios-h265` artifacts (renamed
+`libwebrtc.aar` and `WebRTC.xcframework.zip`).

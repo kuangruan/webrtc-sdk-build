@@ -3,8 +3,9 @@ name: h265-mobile
 # Builds the H.265/HEVC-enabled mobile WebRTC-SDK packages used by the
 # vendored flutter_webrtc plugin:
 #   - Android: libwebrtc.aar (arm64-v8a, MediaCodec H.265 decoder)
-#   - iOS:     WebRTC.xcframework.zip (device arm64 + simulator arm64/x64,
-#              VideoToolbox H.265 encoder/decoder)
+#   - iOS:     WebRTC.xcframework.zip (device arm64 only by default,
+#              VideoToolbox H.265 encoder/decoder; set ios_slices=all to add
+#              the simulator arm64/x64 slices)
 # Runs on standard GitHub-hosted runners; no Namespace account required.
 
 on:
@@ -19,6 +20,14 @@ on:
           - all
           - android
           - ios
+      ios_slices:
+        description: 'iOS slices: arm64-device only (real devices) or all (with simulator)'
+        default: arm64-device
+        required: true
+        type: choice
+        options:
+          - arm64-device
+          - all
       commit:
         description: 'webrtc-sdk commit (default: WEBRTC_COMMIT in VERSION)'
         default: ''
@@ -106,7 +115,15 @@ jobs:
           python3 scripts/build.py "${args[@]}"
       - name: Slices
         id: slices
-        run: echo "slices=$(python3 scripts/build.py apple-slices)" >> "$GITHUB_OUTPUT"
+        env:
+          IOS_SLICES: ${{ inputs.ios_slices || 'arm64-device' }}
+        run: |
+          set -euo pipefail
+          if [ "$IOS_SLICES" = "arm64-device" ]; then
+            echo 'slices=["iOS-arm64-device"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "slices=$(python3 scripts/build.py apple-slices)" >> "$GITHUB_OUTPUT"
+          fi
       - name: Pack checkout
         run: |
           tar -cf - _source | zstd -T0 -3 -q -o "$RUNNER_TEMP/source-apple.tar.zst"
@@ -165,17 +182,24 @@ jobs:
       - name: Assemble
         run: python3 scripts/build.py assemble-apple apple --slices-dir slices
       - name: Verify H.265 in WebRTC.xcframework
+        env:
+          IOS_SLICES: ${{ inputs.ios_slices || 'arm64-device' }}
         run: |
           python3 - <<'PY'
-          import zipfile
+          import os, zipfile
           z = zipfile.ZipFile('_package/WebRTC.xcframework.zip')
-          bins = [n for n in z.namelist()
+          names = z.namelist()
+          bins = [n for n in names
                   if n.endswith('/WebRTC') and '/WebRTC.framework/' in n]
           assert bins, 'no WebRTC framework binary in xcframework zip'
           for name in bins:
               data = z.read(name)
               assert b'RTCVideoDecoderH265' in data or b'RTCVideoEncoderH265' in data, \
                   f'H265 ObjC codec classes missing from {name}'
+          if os.environ['IOS_SLICES'] == 'arm64-device':
+              sim = [n for n in names if 'simulator' in n.lower()]
+              assert not sim, f'device-only build contains simulator slice: {sim[:3]}'
+              assert all('/ios-arm64/' in n for n in bins), f'unexpected slices in {bins}'
           print('H265 verified in:', ', '.join(bins))
           PY
       - uses: actions/upload-artifact@v4

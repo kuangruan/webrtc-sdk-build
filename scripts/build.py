@@ -713,48 +713,73 @@ def build_apple(ctx: Context, name: str, t: Target):
 
 
 def assemble_apple_from_slices(ctx: Context, name: str, t: Target, slices_dir: str):
-    """Unpack the per-slice tars of `name` and build its xcframework zip."""
+    """Unpack the per-slice tars of `name` and build its xcframework zip.
+
+    The workflow can build only the real-device arm64 slice, so assemble
+    whichever slice archives are present instead of requiring every simulator
+    slice.
+    """
     out = os.path.join(ctx.work_dir, '_out', 'assemble', name)
     rm_rf(out)
     mkdir_p(out)
+    found = []
     for slice_name in APPLE_SLICES:
         archive = apple_slice_archive(slices_dir, name, slice_name)
         if not os.path.exists(archive):
             # download-artifact may flatten the apple-slices/ directory.
             archive = os.path.join(slices_dir, os.path.basename(archive))
         if not os.path.exists(archive):
-            raise RuntimeError(f'missing slice archive for {name} {slice_name} in {slices_dir}')
+            continue
         with tarfile.open(archive) as tar:
             tar.extractall(out)
+        found.append(slice_name)
+    if 'iOS-arm64-device' not in found:
+        raise RuntimeError(
+            f'missing required iOS-arm64-device slice archive for {name} in {slices_dir}')
+    logging.info('assembling Apple slices: %s', ', '.join(found))
     assemble_apple(ctx, name, t, out, os.path.join(out, 'LICENSE'))
 
 
 def assemble_apple(ctx: Context, name: str, t: Target, out: str, license_path: str):
     """lipo the slices in `out` into universal binaries, then create, fix up
-    and zip the xcframework."""
+    and zip the xcframework. Device-only builds omit the simulator slice."""
     fw = f'{t.prefix}WebRTC'
+    available = {slice_name for slice_name, _ in APPLE_PLATFORMS
+                 if os.path.isdir(os.path.join(out, slice_name))}
 
     # Universal binaries.
     for lib, base, slices in APPLE_UNIVERSAL:
+        missing = [s for s in slices if s not in available]
+        if missing:
+            if len(missing) == len(slices):
+                continue
+            raise RuntimeError(f'incomplete Apple slice group {lib}: missing {", ".join(missing)}')
         lib_dir = os.path.join(out, lib)
         rm_rf(lib_dir)
         mkdir_p(lib_dir)
         shutil.copytree(os.path.join(out, base, f'{fw}.framework'),
                         os.path.join(lib_dir, f'{fw}.framework'), symlinks=True)
-        run(['lipo', '-create', '-output', os.path.join(lib_dir, f'{fw}.framework', fw),
-             *[os.path.join(out, s, f'{fw}.framework', fw) for s in slices]])
-        if os.path.isdir(os.path.join(out, base, f'{fw}.dSYM')):
-            shutil.copytree(os.path.join(out, base, f'{fw}.dSYM'),
+        if len(slices) > 1:
+            run(['lipo', '-create', '-output', os.path.join(lib_dir, f'{fw}.framework', fw),
+                 *[os.path.join(out, s, f'{fw}.framework', fw) for s in slices]])
+        base_dsym = os.path.join(out, base, f'{fw}.dSYM')
+        if os.path.isdir(base_dsym):
+            shutil.copytree(base_dsym,
                             os.path.join(lib_dir, f'{fw}.dSYM'), symlinks=True)
-            dwarf = os.path.join('Contents', 'Resources', 'DWARF', fw)
-            run(['lipo', '-create', '-output', os.path.join(lib_dir, f'{fw}.dSYM', dwarf),
-                 *[os.path.join(out, s, f'{fw}.dSYM', dwarf) for s in slices]])
+            if len(slices) > 1:
+                dwarf = os.path.join('Contents', 'Resources', 'DWARF', fw)
+                run(['lipo', '-create', '-output', os.path.join(lib_dir, f'{fw}.dSYM', dwarf),
+                     *[os.path.join(out, s, f'{fw}.dSYM', dwarf) for s in slices]])
 
     # XCFramework with debug symbols.
     xcframework = os.path.join(out, f'{fw}.xcframework')
     rm_rf(xcframework)
     xc_args = ['xcodebuild', '-create-xcframework']
-    for s in APPLE_XCFRAMEWORK_SLICES:
+    xc_slices = [s for s in APPLE_XCFRAMEWORK_SLICES
+                 if os.path.isdir(os.path.join(out, s))]
+    if not xc_slices:
+        raise RuntimeError(f'no Apple slices available to assemble for {name}')
+    for s in xc_slices:
         slice_dir = os.path.join(out, s)
         xc_args += ['-framework', os.path.join(slice_dir, f'{fw}.framework')]
         # Xcode names dSYM bundles <Framework>.framework.dSYM; Chromium emits <Framework>.dSYM.
