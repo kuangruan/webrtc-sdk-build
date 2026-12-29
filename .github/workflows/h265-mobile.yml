@@ -57,7 +57,7 @@ jobs:
           args=(build android --no-history --android-archs arm64-v8a)
           if [ -n "$COMMIT" ]; then args+=(--commit "$COMMIT"); fi
           python3 scripts/build.py "${args[@]}"
-          part="$(ls _package/android-parts/libwebrtc-arm64-v8a.aar)"
+          part="$(ls _package/android-parts/android-arm64-v8a.aar)"
           cp "$part" _package/libwebrtc.aar
           shasum -a 256 _package/libwebrtc.aar > _package/libwebrtc.aar.shasum
       - name: Verify H.265 in Android AAR
