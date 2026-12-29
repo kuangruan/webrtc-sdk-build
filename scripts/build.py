@@ -771,8 +771,11 @@ def assemble_apple(ctx: Context, name: str, t: Target, out: str, license_path: s
     shutil.copy2(license_path, xcframework)
 
     # macOS and Catalyst frameworks must use the versioned bundle layout.
+    # iOS-only forks do not include those slices, so skip missing ones.
     for slice_id in ('macos-arm64_x86_64', 'ios-arm64_x86_64-maccatalyst'):
         fw_dir = os.path.join(xcframework, slice_id, f'{fw}.framework')
+        if not os.path.isdir(fw_dir):
+            continue
         os.replace(os.path.join(fw_dir, fw), os.path.join(fw_dir, 'Versions', 'A', fw))
         os.symlink(os.path.join('Versions', 'Current', fw), os.path.join(fw_dir, fw))
 
